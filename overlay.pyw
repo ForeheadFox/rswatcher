@@ -16,7 +16,7 @@ import urllib.request
 # --- CONFIG ---
 API_URL = "https://runelite-status.fredriknote3.workers.dev/"
 UPDATE_URL = "https://raw.githubusercontent.com/ForeheadFox/rswatcher/main/overlay.pyw"
-POLL_SECONDS = 5
+POLL_SECONDS = 8
 PROCESS_CHECK_SECONDS = 1
 TARGET_PROCESS_NAMES = {"runelite.exe", "runelite64.exe"}
 DEFAULT_THEME = "dark"
