@@ -409,9 +409,19 @@ class RuneLiteOverlay:
                 def apply_and_restart():
                     os.replace(tmp_path, target_path)
                     pythonw = Path(sys.executable).with_name("pythonw.exe")
-                    exe = str(pythonw if pythonw.exists() else sys.executable)
-                    cmd = f'timeout /t 1 /nobreak >nul & start "" "{exe}" "{target_path}"'
-                    subprocess.Popen(["cmd.exe", "/c", cmd], close_fds=True)
+                    python_exe = Path(sys.executable).with_name("python.exe")
+                    target_exe = str(pythonw if pythonw.exists() else sys.executable)
+                    helper_exe = str(pythonw if pythonw.exists() else python_exe)
+                    helper = (
+                        "import subprocess, sys, time; "
+                        "time.sleep(1); "
+                        "subprocess.Popen([sys.argv[1], sys.argv[2]], close_fds=True)"
+                    )
+                    subprocess.Popen(
+                        [helper_exe, "-c", helper, target_exe, str(target_path)],
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        close_fds=True,
+                    )
                     self.close()
 
                 self.root.after(0, apply_and_restart)
