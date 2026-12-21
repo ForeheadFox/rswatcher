@@ -442,8 +442,9 @@ class RuneLiteOverlay:
             )
 
     def set_theme(self, theme_name):
+        theme_name = (theme_name or DEFAULT_THEME).lower()
         if theme_name not in THEMES:
-            return
+            theme_name = DEFAULT_THEME
         self.theme = theme_name
         self._theme = THEMES[theme_name]
         self._persist_prefs()
@@ -932,6 +933,14 @@ class RuneLiteOverlay:
             self._last_signature = signature
             active_ids = {p["user_id"] for p in players_snapshot}
             t = self._theme
+            self.root.configure(bg=t["bg"])
+            self.header.configure(bg=t["bg"])
+            self.title_lbl.configure(bg=t["bg"], fg=t["text_sub"])
+            self.container.configure(bg=t["bg"])
+            self.empty_lbl.configure(bg=t["bg"], fg=t["text_sub"])
+            self.hover_bar.configure(bg=t["bar"])
+            self.hint_lbl.configure(bg=t["bar"], fg=t["text_sub"])
+            self._sync_fav_toggle_button()
 
             for uid in list(self.cards.keys()):
                 if uid not in active_ids:
