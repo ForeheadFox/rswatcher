@@ -19,14 +19,54 @@ UPDATE_URL = "https://raw.githubusercontent.com/ForeheadFox/rswatcher/main/overl
 POLL_SECONDS = 5
 PROCESS_CHECK_SECONDS = 1
 TARGET_PROCESS_NAMES = {"runelite.exe", "runelite64.exe"}
-BG_COLOR = "#16181d"
-CARD_COLOR = "#1f222a"
-BAR_COLOR = "#1b1e25"
-TEXT_MAIN = "#f2f4f8"
-TEXT_SUB = "#9aa3b2"
-ACCENT_TIME = "#4fd18b"
-ACCENT_WORLD = "#7aa2f7"
-ACCENT_FAV = "#f5c542"
+DEFAULT_THEME = "dark"
+THEMES = {
+    "dark": {
+        "bg": "#16181d",
+        "card": "#1f222a",
+        "bar": "#1b1e25",
+        "text_main": "#f2f4f8",
+        "text_sub": "#9aa3b2",
+        "time": "#4fd18b",
+        "world": "#7aa2f7",
+        "fav": "#f5c542",
+        "fav_bg": "#332c14",
+        "fav_active": "#42391a",
+        "btn_bg": "#1f222a",
+        "btn_active": "#2a2e39",
+        "ok_bg": "#2b5b44",
+    },
+    "nord": {
+        "bg": "#2e3440",
+        "card": "#3b4252",
+        "bar": "#242933",
+        "text_main": "#eceff4",
+        "text_sub": "#a3b1c6",
+        "time": "#a3be8c",
+        "world": "#88c0d0",
+        "fav": "#ebcb8b",
+        "fav_bg": "#433c2b",
+        "fav_active": "#524934",
+        "btn_bg": "#3b4252",
+        "btn_active": "#4c566a",
+        "ok_bg": "#3b6e5c",
+    },
+    "amber": {
+        "bg": "#191512",
+        "card": "#241e19",
+        "bar": "#14110e",
+        "text_main": "#f6efe6",
+        "text_sub": "#b3a392",
+        "time": "#7fd18b",
+        "world": "#e5a95c",
+        "fav": "#ffd166",
+        "fav_bg": "#3a2d14",
+        "fav_active": "#4d3b1a",
+        "btn_bg": "#241e19",
+        "btn_active": "#332b24",
+        "ok_bg": "#3a5f3b",
+    },
+}
 # --------------
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -93,13 +133,18 @@ user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
-user32.GetMessageW.restype = ctypes.c_int
+user32.GetMessageW.restype = wintypes.c_int
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostThreadMessageW.restype = wintypes.BOOL
 
 
 def load_prefs():
-    default = {"favorites": [], "nicknames": {}, "favorites_only": False}
+    default = {
+        "favorites": [],
+        "nicknames": {},
+        "favorites_only": False,
+        "theme": DEFAULT_THEME,
+    }
     if not PREFS_PATH.exists():
         return default
     try:
@@ -114,17 +159,27 @@ def load_prefs():
             else {}
         )
         fav_only = bool(data.get("favorites_only", False))
-        return {"favorites": favs, "nicknames": nicks, "favorites_only": fav_only}
+        theme = str(data.get("theme") or DEFAULT_THEME).lower()
+        if theme not in THEMES:
+            theme = DEFAULT_THEME
+        return {
+            "favorites": favs,
+            "nicknames": nicks,
+            "favorites_only": fav_only,
+            "theme": theme,
+        }
     except Exception as exc:
         logging.warning("Failed to load prefs: %s", exc)
         return default
 
 
-def save_prefs(favorites, nicknames, favorites_only):
+def save_prefs(favorites, nicknames, favorites_only, theme=DEFAULT_THEME):
+    clean_theme = theme if theme in THEMES else DEFAULT_THEME
     payload = {
         "favorites": sorted(set(favorites)),
         "nicknames": nicknames,
         "favorites_only": bool(favorites_only),
+        "theme": clean_theme,
     }
     try:
         PREFS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -215,13 +270,15 @@ class RuneLiteOverlay:
         self.favorites = set(prefs["favorites"])
         self.nicknames = dict(prefs["nicknames"])
         self.favorites_only = prefs["favorites_only"]
+        self.theme = prefs["theme"]
+        self._theme = THEMES[self.theme]
 
         self.root = tk.Tk()
         self.root.title("RuneLite Friends")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 0.88)
-        self.root.configure(bg=BG_COLOR)
+        self.root.configure(bg=self._theme["bg"])
         self.root.geometry("+40+40")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -244,40 +301,44 @@ class RuneLiteOverlay:
         self._closing = False
 
         # Compact header
-        self.header = tk.Frame(self.root, bg=BG_COLOR, padx=10, pady=5)
+        self.header = tk.Frame(self.root, bg=self._theme["bg"], padx=10, pady=5)
         self.header.pack(fill="x")
 
         self.title_lbl = tk.Label(
             self.header,
             text="RUNELITE FRIENDS",
             font=("Segoe UI", 8, "bold"),
-            fg=TEXT_SUB,
-            bg=BG_COLOR,
+            fg=self._theme["text_sub"],
+            bg=self._theme["bg"],
         )
         self.title_lbl.pack(side="left")
 
         self.status_dot = tk.Label(
-            self.header, text="●", font=("Segoe UI", 8), fg=TEXT_SUB, bg=BG_COLOR
+            self.header,
+            text="●",
+            font=("Segoe UI", 8),
+            fg=self._theme["text_sub"],
+            bg=self._theme["bg"],
         )
         self.status_dot.pack(side="right")
 
         # Player cards container
-        self.container = tk.Frame(self.root, bg=BG_COLOR, padx=8, pady=4)
+        self.container = tk.Frame(self.root, bg=self._theme["bg"], padx=8, pady=4)
         self.container.pack(fill="both", expand=True)
 
         self.empty_lbl = tk.Label(
             self.container,
             text="No friends playing",
             font=("Segoe UI", 9),
-            fg=TEXT_SUB,
-            bg=BG_COLOR,
+            fg=self._theme["text_sub"],
+            bg=self._theme["bg"],
             padx=8,
             pady=6,
         )
         self.empty_lbl.pack(anchor="w")
 
         # Hover-only footer
-        self.hover_bar = tk.Frame(self.root, bg=BAR_COLOR, padx=8, pady=4)
+        self.hover_bar = tk.Frame(self.root, bg=self._theme["bar"], padx=8, pady=4)
 
         self.fav_toggle_btn = tk.Button(
             self.hover_bar,
@@ -297,8 +358,8 @@ class RuneLiteOverlay:
             self.hover_bar,
             text="Ctrl+Alt+T  •  Q",
             font=("Segoe UI", 7),
-            fg=TEXT_SUB,
-            bg=BAR_COLOR,
+            fg=self._theme["text_sub"],
+            bg=self._theme["bar"],
         )
         self.hint_lbl.pack(side="right")
 
@@ -331,6 +392,16 @@ class RuneLiteOverlay:
         self._render_loop()
         self.root.mainloop()
 
+    def _append_theme_menu(self, parent_menu):
+        theme_menu = tk.Menu(parent_menu, tearoff=0)
+        for name in THEMES:
+            marker = "✓ " if name == self.theme else ""
+            theme_menu.add_command(
+                label=f"{marker}{name.capitalize()}",
+                command=partial(self.set_theme, name),
+            )
+        parent_menu.add_cascade(label="Theme", menu=theme_menu)
+
     def _rebuild_menus(self):
         self.menu.delete(0, "end")
         self.menu.add_command(label="Toggle Favorites Only", command=self.toggle_favorites_only)
@@ -339,12 +410,13 @@ class RuneLiteOverlay:
         )
         self.menu.add_command(label="Reset Preferences", command=self.reset_preferences)
         self.menu.add_separator()
+        self._append_theme_menu(self.menu)
         self.menu.add_command(label="Check for Updates", command=self.check_for_updates)
         self.menu.add_separator()
         self.menu.add_command(label="Exit (Ctrl+Alt+Q)", command=self.close)
 
     def _persist_prefs(self):
-        save_prefs(self.favorites, self.nicknames, self.favorites_only)
+        save_prefs(self.favorites, self.nicknames, self.favorites_only, self.theme)
 
     def _display_name(self, player):
         uid = player["user_id"]
@@ -353,14 +425,58 @@ class RuneLiteOverlay:
         return f"{prefix}{nick or player['name']}"
 
     def _sync_fav_toggle_button(self):
+        t = self._theme
         if self.favorites_only:
             self.fav_toggle_btn.config(
-                text="FAVS ONLY", bg="#332c14", fg=ACCENT_FAV, activebackground="#42391a"
+                text="FAVS ONLY",
+                bg=t["fav_bg"],
+                fg=t["fav"],
+                activebackground=t["fav_active"],
             )
         else:
             self.fav_toggle_btn.config(
-                text="ALL FRIENDS", bg=CARD_COLOR, fg=TEXT_SUB, activebackground="#2a2e39"
+                text="ALL FRIENDS",
+                bg=t["btn_bg"],
+                fg=t["text_sub"],
+                activebackground=t["btn_active"],
             )
+
+    def set_theme(self, theme_name):
+        if theme_name not in THEMES:
+            return
+        self.theme = theme_name
+        self._theme = THEMES[theme_name]
+        self._persist_prefs()
+        self._apply_theme()
+
+    def cycle_theme(self):
+        names = list(THEMES.keys())
+        idx = (names.index(self.theme) + 1) % len(names) if self.theme in names else 0
+        self.set_theme(names[idx])
+
+    def _apply_theme(self):
+        t = self._theme
+        self.root.configure(bg=t["bg"])
+        self.header.configure(bg=t["bg"])
+        self.title_lbl.configure(bg=t["bg"], fg=t["text_sub"])
+        self.status_dot.configure(bg=t["bg"])
+        self.container.configure(bg=t["bg"])
+        self.empty_lbl.configure(bg=t["bg"], fg=t["text_sub"])
+        self.hover_bar.configure(bg=t["bar"])
+        self.hint_lbl.configure(bg=t["bar"], fg=t["text_sub"])
+        self._sync_fav_toggle_button()
+
+        for uid, entry in self.cards.items():
+            is_fav = uid in self.favorites
+            entry["frame"].configure(bg=t["card"])
+            entry["top"].configure(bg=t["card"])
+            entry["name"].configure(bg=t["card"], fg=t["fav"] if is_fav else t["text_main"])
+            entry["time"].configure(bg=t["card"], fg=t["time"])
+            entry["world"].configure(bg=t["card"], fg=t["world"])
+            entry["details"].configure(bg=t["card"], fg=t["text_main"])
+            entry["state"].configure(bg=t["card"], fg=t["text_sub"])
+
+        self._last_signature = None
 
     def toggle_favorites_only(self):
         self.favorites_only = not self.favorites_only
@@ -380,9 +496,10 @@ class RuneLiteOverlay:
         self.favorites.clear()
         self.nicknames.clear()
         self.favorites_only = False
-        self._sync_fav_toggle_button()
+        self.theme = DEFAULT_THEME
+        self._theme = THEMES[DEFAULT_THEME]
         self._persist_prefs()
-        self._last_signature = None
+        self._apply_theme()
 
     def check_for_updates(self):
         if not UPDATE_URL or self._updating:
@@ -446,10 +563,11 @@ class RuneLiteOverlay:
             self._dialog.focus_force()
             return
 
+        t = self._theme
         win = tk.Toplevel(self.root)
         self._dialog = win
         win.title(f"Nickname — {current_name}")
-        win.configure(bg=BG_COLOR)
+        win.configure(bg=t["bg"])
         win.attributes("-topmost", True)
         win.geometry("340x135")
         win.columnconfigure(0, weight=1)
@@ -458,8 +576,8 @@ class RuneLiteOverlay:
             win,
             text=f"Nickname for {current_name} (blank to clear):",
             font=("Segoe UI", 9),
-            fg=TEXT_MAIN,
-            bg=BG_COLOR,
+            fg=t["text_main"],
+            bg=t["bg"],
             anchor="w",
         ).grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 6))
 
@@ -468,9 +586,9 @@ class RuneLiteOverlay:
             win,
             textvariable=var,
             font=("Segoe UI", 9),
-            bg=CARD_COLOR,
-            fg=TEXT_MAIN,
-            insertbackground=TEXT_MAIN,
+            bg=t["card"],
+            fg=t["text_main"],
+            insertbackground=t["text_main"],
             relief="flat",
         )
         inp.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12), ipady=4)
@@ -497,15 +615,15 @@ class RuneLiteOverlay:
             except Exception:
                 pass
 
-        btns = tk.Frame(win, bg=BG_COLOR)
+        btns = tk.Frame(win, bg=t["bg"])
         btns.grid(row=2, column=0, sticky="e", padx=12, pady=(0, 12))
 
         tk.Button(
             btns,
             text="OK",
             font=("Segoe UI", 8, "bold"),
-            bg="#2b5b44",
-            fg=TEXT_MAIN,
+            bg=t["ok_bg"],
+            fg=t["text_main"],
             relief="flat",
             padx=14,
             pady=4,
@@ -516,8 +634,8 @@ class RuneLiteOverlay:
             btns,
             text="Cancel",
             font=("Segoe UI", 8),
-            bg=CARD_COLOR,
-            fg=TEXT_SUB,
+            bg=t["card"],
+            fg=t["text_sub"],
             relief="flat",
             padx=12,
             pady=4,
@@ -572,6 +690,7 @@ class RuneLiteOverlay:
         )
         self.player_menu.add_command(label="Reset Preferences", command=self.reset_preferences)
         self.player_menu.add_separator()
+        self._append_theme_menu(self.player_menu)
         self.player_menu.add_command(label="Check for Updates", command=self.check_for_updates)
         self.player_menu.add_separator()
         self.player_menu.add_command(label="Exit (Ctrl+Alt+Q)", command=self.close)
@@ -760,7 +879,7 @@ class RuneLiteOverlay:
                 self.players = players
                 self.players_by_id = {p["user_id"]: p for p in players}
                 self._failed_polls = 0
-                self.root.after(0, self._set_dot_color, ACCENT_TIME)
+                self.root.after(0, self._set_dot_color, self._theme["time"])
             except Exception as exc:
                 self._failed_polls += 1
                 logging.warning("Poll failed (%d): %s", self._failed_polls, exc)
@@ -812,6 +931,7 @@ class RuneLiteOverlay:
         if signature != self._last_signature:
             self._last_signature = signature
             active_ids = {p["user_id"] for p in players_snapshot}
+            t = self._theme
 
             for uid in list(self.cards.keys()):
                 if uid not in active_ids:
@@ -828,18 +948,18 @@ class RuneLiteOverlay:
                     uid = p["user_id"]
                     entry = self.cards.get(uid)
                     if entry is None:
-                        frame = tk.Frame(self.container, bg=CARD_COLOR, padx=10, pady=6)
+                        frame = tk.Frame(self.container, bg=t["card"], padx=10, pady=6)
                         frame.pack(fill="x", pady=(0, 5))
 
-                        top = tk.Frame(frame, bg=CARD_COLOR)
+                        top = tk.Frame(frame, bg=t["card"])
                         top.pack(fill="x")
 
                         name_lbl = tk.Label(
                             top,
                             text="",
                             font=("Segoe UI", 9, "bold"),
-                            fg=TEXT_MAIN,
-                            bg=CARD_COLOR,
+                            fg=t["text_main"],
+                            bg=t["card"],
                         )
                         name_lbl.pack(side="left", padx=(0, 12))
 
@@ -847,8 +967,8 @@ class RuneLiteOverlay:
                             top,
                             text="",
                             font=("Consolas", 9),
-                            fg=ACCENT_TIME,
-                            bg=CARD_COLOR,
+                            fg=t["time"],
+                            bg=t["card"],
                         )
                         time_lbl.pack(side="right")
 
@@ -856,23 +976,23 @@ class RuneLiteOverlay:
                             top,
                             text="",
                             font=("Consolas", 8, "bold"),
-                            fg=ACCENT_WORLD,
-                            bg=CARD_COLOR,
+                            fg=t["world"],
+                            bg=t["card"],
                         )
 
                         details_lbl = tk.Label(
                             frame,
                             text="",
                             font=("Segoe UI", 8),
-                            fg=TEXT_MAIN,
-                            bg=CARD_COLOR,
+                            fg=t["text_main"],
+                            bg=t["card"],
                         )
                         state_lbl = tk.Label(
                             frame,
                             text="",
                             font=("Segoe UI", 8),
-                            fg=TEXT_SUB,
-                            bg=CARD_COLOR,
+                            fg=t["text_sub"],
+                            bg=t["card"],
                         )
 
                         entry = {
@@ -902,7 +1022,7 @@ class RuneLiteOverlay:
                     is_fav = uid in self.favorites
                     entry["name"].config(
                         text=self._display_name(p),
-                        fg=ACCENT_FAV if is_fav else TEXT_MAIN,
+                        fg=t["fav"] if is_fav else t["text_main"],
                     )
 
                     if p["world"]:
