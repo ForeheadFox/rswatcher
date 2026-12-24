@@ -148,6 +148,9 @@ user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
 user32.IsZoomed.argtypes = [wintypes.HWND]
 user32.IsZoomed.restype = wintypes.BOOL
+GA_ROOT = 2
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
 
 
 def _clamp_int(val, default, lo, hi):
@@ -273,8 +276,14 @@ def is_target_process_running(target_names):
 
 def get_foreground_state(overlay_hwnd, require_maximized=True):
     hwnd = user32.GetForegroundWindow()
-    if not hwnd or hwnd == overlay_hwnd:
+    if not hwnd:
         return False
+
+    overlay_root = user32.GetAncestor(overlay_hwnd, GA_ROOT) or overlay_hwnd
+    fg_root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+    if hwnd == overlay_hwnd or fg_root == overlay_root:
+        return True
+
     length = user32.GetWindowTextLengthW(hwnd)
     if length <= 0:
         return False
