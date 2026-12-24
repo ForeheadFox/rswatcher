@@ -3,6 +3,7 @@ from ctypes import wintypes
 from functools import partial
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 import urllib.request
 
 # --- CONFIG ---
@@ -19,6 +21,7 @@ UPDATE_URL = "https://raw.githubusercontent.com/ForeheadFox/rswatcher/main/overl
 POLL_SECONDS = 8
 PROCESS_CHECK_SECONDS = 1
 TARGET_PROCESS_NAMES = {"runelite.exe", "runelite64.exe"}
+TARGET_TITLE_SUBSTRING = "runelite"
 DEFAULT_THEME = "dark"
 THEMES = {
     "dark": {
@@ -133,9 +136,26 @@ user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
 user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
-user32.GetMessageW.restype = ctypes.c_int
+user32.GetMessageW.restype = wintypes.c_int
 user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostThreadMessageW.restype = wintypes.BOOL
+
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
+user32.IsZoomed.argtypes = [wintypes.HWND]
+user32.IsZoomed.restype = wintypes.BOOL
+
+
+def _clamp_int(val, default, lo, hi):
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
 
 
 def load_prefs():
@@ -144,6 +164,14 @@ def load_prefs():
         "nicknames": {},
         "favorites_only": False,
         "theme": DEFAULT_THEME,
+        "grid_cols": 1,
+        "grid_rows": 6,
+        "grid_expand": "vertical",  # "vertical" | "horizontal" | "both"
+        "require_maximized": True,
+        "window_x": 40,
+        "window_y": 40,
+        "window_w": None,
+        "window_h": None,
     }
     if not PREFS_PATH.exists():
         return default
@@ -162,24 +190,59 @@ def load_prefs():
         theme = str(data.get("theme") or DEFAULT_THEME).lower()
         if theme not in THEMES:
             theme = DEFAULT_THEME
+        grid_expand = str(data.get("grid_expand") or "vertical").lower()
+        if grid_expand not in {"vertical", "horizontal", "both"}:
+            grid_expand = "vertical"
+        win_w = data.get("window_w")
+        win_h = data.get("window_h")
         return {
             "favorites": favs,
             "nicknames": nicks,
             "favorites_only": fav_only,
             "theme": theme,
+            "grid_cols": _clamp_int(data.get("grid_cols"), 1, 1, 6),
+            "grid_rows": _clamp_int(data.get("grid_rows"), 6, 1, 8),
+            "grid_expand": grid_expand,
+            "require_maximized": bool(data.get("require_maximized", True)),
+            "window_x": _clamp_int(data.get("window_x"), 40, -4000, 8000),
+            "window_y": _clamp_int(data.get("window_y"), 40, -4000, 8000),
+            "window_w": _clamp_int(win_w, 280, 220, 3000) if win_w is not None else None,
+            "window_h": _clamp_int(win_h, 240, 110, 2000) if win_h is not None else None,
         }
     except Exception as exc:
         logging.warning("Failed to load prefs: %s", exc)
         return default
 
 
-def save_prefs(favorites, nicknames, favorites_only, theme=DEFAULT_THEME):
+def save_prefs(
+    favorites,
+    nicknames,
+    favorites_only,
+    theme=DEFAULT_THEME,
+    grid_cols=1,
+    grid_rows=6,
+    grid_expand="vertical",
+    require_maximized=True,
+    window_x=40,
+    window_y=40,
+    window_w=None,
+    window_h=None,
+):
     clean_theme = theme if theme in THEMES else DEFAULT_THEME
+    clean_expand = grid_expand if grid_expand in {"vertical", "horizontal", "both"} else "vertical"
     payload = {
         "favorites": sorted(set(favorites)),
         "nicknames": nicknames,
         "favorites_only": bool(favorites_only),
         "theme": clean_theme,
+        "grid_cols": _clamp_int(grid_cols, 1, 1, 6),
+        "grid_rows": _clamp_int(grid_rows, 6, 1, 8),
+        "grid_expand": clean_expand,
+        "require_maximized": bool(require_maximized),
+        "window_x": int(window_x),
+        "window_y": int(window_y),
+        "window_w": int(window_w) if window_w is not None else None,
+        "window_h": int(window_h) if window_h is not None else None,
     }
     try:
         PREFS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -206,6 +269,22 @@ def is_target_process_running(target_names):
         return False
     finally:
         kernel32.CloseHandle(snapshot)
+
+
+def get_foreground_state(overlay_hwnd, require_maximized=True):
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd or hwnd == overlay_hwnd:
+        return False
+    length = user32.GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return False
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    if TARGET_TITLE_SUBSTRING not in buf.value.lower():
+        return False
+    if require_maximized and not bool(user32.IsZoomed(hwnd)):
+        return False
+    return True
 
 
 def format_elapsed(start_ts):
@@ -272,6 +351,14 @@ class RuneLiteOverlay:
         self.favorites_only = prefs["favorites_only"]
         self.theme = prefs["theme"]
         self._theme = THEMES[self.theme]
+        self.grid_cols = prefs["grid_cols"]
+        self.grid_rows = prefs["grid_rows"]
+        self.grid_expand = prefs["grid_expand"]
+        self.require_maximized = prefs["require_maximized"]
+        self.window_x = prefs["window_x"]
+        self.window_y = prefs["window_y"]
+        self.window_w = prefs["window_w"]
+        self.window_h = prefs["window_h"]
 
         self.root = tk.Tk()
         self.root.title("RuneLite Friends")
@@ -279,7 +366,11 @@ class RuneLiteOverlay:
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 0.88)
         self.root.configure(bg=self._theme["bg"])
-        self.root.geometry("+40+40")
+        if self.window_w and self.window_h:
+            self.root.geometry(f"{self.window_w}x{self.window_h}+{self.window_x}+{self.window_y}")
+            self.root.pack_propagate(False)
+        else:
+            self.root.geometry(f"+{self.window_x}+{self.window_y}")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.players = []
@@ -288,7 +379,10 @@ class RuneLiteOverlay:
         self._last_signature = None
         self._failed_polls = 0
         self.click_through = False
+        self.resize_mode = False
+        self.grid_editor_open = False
         self.game_running = False
+        self.game_active_and_max = False
         self._visibility_initialized = False
         self._hover_visible = False
         self._hover_check_id = None
@@ -296,6 +390,7 @@ class RuneLiteOverlay:
         self._updating = False
         self._drag_x = 0
         self._drag_y = 0
+        self._resize_start = (0, 0, 0, 0)
         self._after_id = None
         self._hotkey_thread_id = None
         self._closing = False
@@ -322,6 +417,10 @@ class RuneLiteOverlay:
         )
         self.status_dot.pack(side="right")
 
+        # Collapsible grid editor drawer
+        self.grid_drawer = tk.Frame(self.root, bg=self._theme["bar"], padx=8, pady=5)
+        self._build_grid_drawer()
+
         # Player cards container
         self.container = tk.Frame(self.root, bg=self._theme["bg"], padx=8, pady=4)
         self.container.pack(fill="both", expand=True)
@@ -335,7 +434,20 @@ class RuneLiteOverlay:
             padx=8,
             pady=6,
         )
-        self.empty_lbl.pack(anchor="w")
+        self.empty_lbl.grid(row=0, column=0, sticky="w")
+
+        # Bottom-right resize grip (shown when resize_mode is ON)
+        self.grip = tk.Label(
+            self.root,
+            text="◢",
+            font=("Segoe UI", 9),
+            fg=self._theme["world"],
+            bg=self._theme["bg"],
+            cursor="size_nw_se",
+        )
+        self.grip.bind("<ButtonPress-1>", self._start_resize)
+        self.grip.bind("<B1-Motion>", self._do_resize)
+        self.grip.bind("<ButtonRelease-1>", self._end_resize)
 
         # Hover-only footer
         self.hover_bar = tk.Frame(self.root, bg=self._theme["bar"], padx=8, pady=4)
@@ -354,6 +466,20 @@ class RuneLiteOverlay:
         self.fav_toggle_btn.pack(side="left")
         self._sync_fav_toggle_button()
 
+        self.resize_toggle_btn = tk.Button(
+            self.hover_bar,
+            text="RESIZE: OFF",
+            font=("Segoe UI", 7, "bold"),
+            relief="flat",
+            bd=0,
+            padx=6,
+            pady=1,
+            cursor="hand2",
+            command=self.toggle_resize_mode,
+        )
+        self.resize_toggle_btn.pack(side="left", padx=(6, 0))
+        self._sync_resize_toggle_button()
+
         self.hint_lbl = tk.Label(
             self.hover_bar,
             text="Ctrl+Alt+T  •  Q",
@@ -366,8 +492,9 @@ class RuneLiteOverlay:
         for widget in (self.header, self.title_lbl):
             widget.bind("<Button-1>", self._start_drag)
             widget.bind("<B1-Motion>", self._do_drag)
+            widget.bind("<ButtonRelease-1>", self._end_drag)
 
-        # Dedicated reusable menus (avoids stale grab/binding bugs)
+        # Dedicated reusable menus
         self.menu = tk.Menu(self.root, tearoff=0)
         self.player_menu = tk.Menu(self.root, tearoff=0)
         self._active_menu_uid = None
@@ -392,6 +519,44 @@ class RuneLiteOverlay:
         self._render_loop()
         self.root.mainloop()
 
+    def _build_grid_drawer(self):
+        t = self._theme
+        tk.Label(self.grid_drawer, text="Cols", font=("Segoe UI", 7), fg=t["text_sub"], bg=t["bar"]).grid(row=0, column=0, padx=(0, 2))
+        self.cols_var = tk.IntVar(value=self.grid_cols)
+        tk.Spinbox(self.grid_drawer, from_=1, to=6, width=3, textvariable=self.cols_var, command=self._apply_grid_drawer).grid(row=0, column=1, padx=(0, 6))
+
+        tk.Label(self.grid_drawer, text="Rows", font=("Segoe UI", 7), fg=t["text_sub"], bg=t["bar"]).grid(row=0, column=2, padx=(0, 2))
+        self.rows_var = tk.IntVar(value=self.grid_rows)
+        tk.Spinbox(self.grid_drawer, from_=1, to=8, width=3, textvariable=self.rows_var, command=self._apply_grid_drawer).grid(row=0, column=3, padx=(0, 6))
+
+        tk.Label(self.grid_drawer, text="Expand", font=("Segoe UI", 7), fg=t["text_sub"], bg=t["bar"]).grid(row=0, column=4, padx=(0, 2))
+        self.expand_var = tk.StringVar(value=self.grid_expand)
+        cb = ttk.Combobox(self.grid_drawer, values=["vertical", "horizontal", "both"], textvariable=self.expand_var, width=9, state="readonly")
+        cb.grid(row=0, column=5)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_grid_drawer())
+
+    def _apply_grid_drawer(self):
+        self.grid_cols = _clamp_int(self.cols_var.get(), 1, 1, 6)
+        self.grid_rows = _clamp_int(self.rows_var.get(), 6, 1, 8)
+        exp = str(self.expand_var.get() or "vertical").lower()
+        self.grid_expand = exp if exp in {"vertical", "horizontal", "both"} else "vertical"
+        self._persist_prefs()
+        self._last_signature = None
+
+    def toggle_grid_editor(self):
+        self.grid_editor_open = not self.grid_editor_open
+        if self.grid_editor_open:
+            self.grid_drawer.pack(fill="x", after=self.header)
+        else:
+            self.grid_drawer.pack_forget()
+        self._apply_visibility(self._should_show_overlay())
+
+    def toggle_require_maximized(self):
+        self.require_maximized = not self.require_maximized
+        self._persist_prefs()
+        self._rebuild_menus()
+        self._apply_visibility(self._should_show_overlay())
+
     def _append_theme_menu(self, parent_menu):
         theme_menu = tk.Menu(parent_menu, tearoff=0)
         for name in THEMES:
@@ -402,21 +567,43 @@ class RuneLiteOverlay:
             )
         parent_menu.add_cascade(label="Theme", menu=theme_menu)
 
-    def _rebuild_menus(self):
-        self.menu.delete(0, "end")
-        self.menu.add_command(label="Toggle Favorites Only", command=self.toggle_favorites_only)
-        self.menu.add_command(
+    def _append_common_menu_items(self, target_menu):
+        max_mark = "✓ " if self.require_maximized else ""
+        resize_mark = "✓ " if self.resize_mode else ""
+        grid_mark = "✓ " if self.grid_editor_open else ""
+        target_menu.add_command(label="Toggle Favorites Only", command=self.toggle_favorites_only)
+        target_menu.add_command(label=f"{grid_mark}Grid Layout Editor...", command=self.toggle_grid_editor)
+        target_menu.add_command(label=f"{resize_mark}Toggle Resize Mode", command=self.toggle_resize_mode)
+        target_menu.add_command(label=f"{max_mark}Only When Maximized + Focused", command=self.toggle_require_maximized)
+        target_menu.add_command(
             label="Toggle Click-Through (Ctrl+Alt+T)", command=self.toggle_click_through
         )
-        self.menu.add_command(label="Reset Preferences", command=self.reset_preferences)
-        self.menu.add_separator()
-        self._append_theme_menu(self.menu)
-        self.menu.add_command(label="Check for Updates", command=self.check_for_updates)
-        self.menu.add_separator()
-        self.menu.add_command(label="Exit (Ctrl+Alt+Q)", command=self.close)
+        target_menu.add_command(label="Reset Preferences", command=self.reset_preferences)
+        target_menu.add_separator()
+        self._append_theme_menu(target_menu)
+        target_menu.add_command(label="Check for Updates", command=self.check_for_updates)
+        target_menu.add_separator()
+        target_menu.add_command(label="Exit (Ctrl+Alt+Q)", command=self.close)
+
+    def _rebuild_menus(self):
+        self.menu.delete(0, "end")
+        self._append_common_menu_items(self.menu)
 
     def _persist_prefs(self):
-        save_prefs(self.favorites, self.nicknames, self.favorites_only, self.theme)
+        save_prefs(
+            self.favorites,
+            self.nicknames,
+            self.favorites_only,
+            self.theme,
+            self.grid_cols,
+            self.grid_rows,
+            self.grid_expand,
+            self.require_maximized,
+            self.window_x,
+            self.window_y,
+            self.window_w,
+            self.window_h,
+        )
 
     def _display_name(self, player):
         uid = player["user_id"]
@@ -441,6 +628,23 @@ class RuneLiteOverlay:
                 activebackground=t["btn_active"],
             )
 
+    def _sync_resize_toggle_button(self):
+        t = self._theme
+        if self.resize_mode:
+            self.resize_toggle_btn.config(
+                text="RESIZE: ON",
+                bg=t["ok_bg"],
+                fg=t["text_main"],
+                activebackground=t["btn_active"],
+            )
+        else:
+            self.resize_toggle_btn.config(
+                text="RESIZE: OFF",
+                bg=t["btn_bg"],
+                fg=t["text_sub"],
+                activebackground=t["btn_active"],
+            )
+
     def set_theme(self, theme_name):
         theme_name = (theme_name or DEFAULT_THEME).lower()
         if theme_name not in THEMES:
@@ -449,11 +653,7 @@ class RuneLiteOverlay:
         self._theme = THEMES[theme_name]
         self._persist_prefs()
         self._apply_theme()
-
-    def cycle_theme(self):
-        names = list(THEMES.keys())
-        idx = (names.index(self.theme) + 1) % len(names) if self.theme in names else 0
-        self.set_theme(names[idx])
+        self._rebuild_menus()
 
     def _apply_theme(self):
         t = self._theme
@@ -461,11 +661,17 @@ class RuneLiteOverlay:
         self.header.configure(bg=t["bg"])
         self.title_lbl.configure(bg=t["bg"], fg=t["text_sub"])
         self.status_dot.configure(bg=t["bg"])
+        self.grid_drawer.configure(bg=t["bar"])
+        for child in self.grid_drawer.winfo_children():
+            if isinstance(child, tk.Label):
+                child.configure(bg=t["bar"], fg=t["text_sub"])
         self.container.configure(bg=t["bg"])
         self.empty_lbl.configure(bg=t["bg"], fg=t["text_sub"])
         self.hover_bar.configure(bg=t["bar"])
         self.hint_lbl.configure(bg=t["bar"], fg=t["text_sub"])
+        self.grip.configure(bg=t["bg"], fg=t["world"])
         self._sync_fav_toggle_button()
+        self._sync_resize_toggle_button()
 
         for uid, entry in self.cards.items():
             is_fav = uid in self.favorites
@@ -499,8 +705,19 @@ class RuneLiteOverlay:
         self.favorites_only = False
         self.theme = DEFAULT_THEME
         self._theme = THEMES[DEFAULT_THEME]
+        self.grid_cols = 1
+        self.grid_rows = 6
+        self.grid_expand = "vertical"
+        self.require_maximized = True
+        self.window_w = None
+        self.window_h = None
+        self.root.pack_propagate(True)
+        self.cols_var.set(self.grid_cols)
+        self.rows_var.set(self.grid_rows)
+        self.expand_var.set(self.grid_expand)
         self._persist_prefs()
         self._apply_theme()
+        self._rebuild_menus()
 
     def check_for_updates(self):
         if not UPDATE_URL or self._updating:
@@ -683,18 +900,7 @@ class RuneLiteOverlay:
                 command=partial(self.clear_nickname_player, uid),
             )
         self.player_menu.add_separator()
-        self.player_menu.add_command(
-            label="Toggle Favorites Only", command=self.toggle_favorites_only
-        )
-        self.player_menu.add_command(
-            label="Toggle Click-Through (Ctrl+Alt+T)", command=self.toggle_click_through
-        )
-        self.player_menu.add_command(label="Reset Preferences", command=self.reset_preferences)
-        self.player_menu.add_separator()
-        self._append_theme_menu(self.player_menu)
-        self.player_menu.add_command(label="Check for Updates", command=self.check_for_updates)
-        self.player_menu.add_separator()
-        self.player_menu.add_command(label="Exit (Ctrl+Alt+Q)", command=self.close)
+        self._append_common_menu_items(self.player_menu)
 
         self.player_menu.tk_popup(event.x_root, event.y_root)
         return "break"
@@ -723,7 +929,7 @@ class RuneLiteOverlay:
             x1 = x0 + self.root.winfo_width()
             y1 = y0 + self.root.winfo_height()
             inside = (x0 <= px <= x1) and (y0 <= py <= y1)
-            self._set_hover_visible(inside)
+            self._set_hover_visible(inside or self.resize_mode or self.grid_editor_open)
         except tk.TclError:
             pass
 
@@ -766,7 +972,51 @@ class RuneLiteOverlay:
     def _do_drag(self, event):
         x = self.root.winfo_x() + event.x - self._drag_x
         y = self.root.winfo_y() + event.y - self._drag_y
+        self.window_x, self.window_y = x, y
         self.root.geometry(f"+{x}+{y}")
+
+    def _end_drag(self, _event):
+        self._persist_prefs()
+
+    def _start_resize(self, event):
+        self._resize_start = (
+            event.x_root,
+            event.y_root,
+            max(220, self.root.winfo_width()),
+            max(110, self.root.winfo_height()),
+        )
+
+    def _do_resize(self, event):
+        dx = event.x_root - self._resize_start[0]
+        dy = event.y_root - self._resize_start[1]
+        w = max(220, self._resize_start[2] + dx)
+        h = max(110, self._resize_start[3] + dy)
+        self.window_w, self.window_h = w, h
+        self.root.pack_propagate(False)
+        self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
+
+    def _end_resize(self, _event):
+        self._persist_prefs()
+
+    def toggle_resize_mode(self):
+        if not self.running:
+            return
+        self.resize_mode = not self.resize_mode
+        if self.resize_mode and self.click_through:
+            self.click_through = False
+            self._apply_click_through_style()
+        self._sync_resize_toggle_button()
+        self._rebuild_menus()
+        if self.resize_mode:
+            self.root.configure(highlightthickness=1, highlightbackground=self._theme["world"])
+            self.grip.place(relx=1.0, rely=1.0, anchor="se")
+            self._set_hover_visible(True)
+        else:
+            self.root.configure(highlightthickness=0)
+            self.grip.place_forget()
+            self._persist_prefs()
+            self._schedule_hover_check()
+        self._apply_visibility(self._should_show_overlay())
 
     def _show_menu(self, event):
         self.menu.tk_popup(event.x_root, event.y_root)
@@ -796,6 +1046,12 @@ class RuneLiteOverlay:
         if not self.running:
             return
         self.click_through = not self.click_through
+        if self.click_through and self.resize_mode:
+            self.resize_mode = False
+            self.root.configure(highlightthickness=0)
+            self.grip.place_forget()
+            self._sync_resize_toggle_button()
+            self._rebuild_menus()
         self._apply_click_through_style()
 
     def _hotkey_loop(self):
@@ -839,6 +1095,11 @@ class RuneLiteOverlay:
             except tk.TclError:
                 pass
 
+    def _should_show_overlay(self):
+        if self.resize_mode or self.grid_editor_open:
+            return True
+        return self.game_running and self.game_active_and_max
+
     def _apply_visibility(self, should_show):
         try:
             if should_show:
@@ -857,10 +1118,22 @@ class RuneLiteOverlay:
     def _process_watch_loop(self):
         while self.running:
             running_now = is_target_process_running(TARGET_PROCESS_NAMES)
-            changed = running_now != self.game_running
+            try:
+                overlay_hwnd = self._overlay_hwnd()
+                active_max_now = running_now and get_foreground_state(
+                    overlay_hwnd, self.require_maximized
+                )
+            except Exception:
+                active_max_now = False
+
+            changed = (
+                running_now != self.game_running
+                or active_max_now != self.game_active_and_max
+            )
             self.game_running = running_now
+            self.game_active_and_max = active_max_now
             if changed and self.running:
-                self.root.after(0, self._apply_visibility, running_now)
+                self.root.after(0, self._apply_visibility, self._should_show_overlay())
             for _ in range(max(1, int(PROCESS_CHECK_SECONDS * 10))):
                 if not self.running:
                     return
@@ -899,15 +1172,37 @@ class RuneLiteOverlay:
         for w in widgets:
             w.bind("<Button-3>", handler)
 
+    def _compute_grid_shape(self, count):
+        max_cols = max(1, self.grid_cols)
+        max_rows = max(1, self.grid_rows)
+        n = max(1, count)
+
+        if self.grid_expand == "horizontal":
+            cols = min(max_cols, max(1, math.ceil(n / max_rows)))
+            rows = min(max_rows, math.ceil(n / cols))
+        elif self.grid_expand == "both":
+            cols = min(max_cols, max(1, math.ceil(math.sqrt(n))))
+            rows = min(max_rows, math.ceil(n / cols))
+        else:  # "vertical"
+            rows = min(max_rows, max(1, math.ceil(n / max_cols)))
+            cols = min(max_cols, math.ceil(n / rows))
+        return cols, rows
+
     def _render_loop(self):
         if not self.running:
             return
 
         if not self._visibility_initialized:
             self.game_running = is_target_process_running(TARGET_PROCESS_NAMES)
+            try:
+                self.game_active_and_max = self.game_running and get_foreground_state(
+                    self._overlay_hwnd(), self.require_maximized
+                )
+            except Exception:
+                self.game_active_and_max = False
             self._visibility_initialized = True
 
-        self._apply_visibility(self.game_running)
+        self._apply_visibility(self._should_show_overlay())
 
         all_players = list(self.players)
         if self.favorites_only:
@@ -925,6 +1220,9 @@ class RuneLiteOverlay:
                 p["state"],
                 p["world"],
                 p["start_ts"],
+                self.grid_cols,
+                self.grid_rows,
+                self.grid_expand,
             )
             for p in players_snapshot
         )
@@ -941,6 +1239,7 @@ class RuneLiteOverlay:
             self.hover_bar.configure(bg=t["bar"])
             self.hint_lbl.configure(bg=t["bar"], fg=t["text_sub"])
             self._sync_fav_toggle_button()
+            self._sync_resize_toggle_button()
 
             for uid in list(self.cards.keys()):
                 if uid not in active_ids:
@@ -950,16 +1249,24 @@ class RuneLiteOverlay:
                 self.empty_lbl.config(
                     text="No favorite friends online" if self.favorites_only else "No friends playing"
                 )
-                self.empty_lbl.pack(anchor="w")
+                self.empty_lbl.grid(row=0, column=0, sticky="w")
             else:
-                self.empty_lbl.pack_forget()
-                for p in players_snapshot:
+                self.empty_lbl.grid_forget()
+                cols, rows = self._compute_grid_shape(len(players_snapshot))
+                for c in range(max(cols, 6)):
+                    self.container.columnconfigure(c, weight=1 if c < cols else 0)
+                for r in range(max(rows, 8)):
+                    self.container.rowconfigure(r, weight=1 if r < rows else 0)
+
+                capacity = cols * rows
+                visible_players = players_snapshot[:capacity]
+
+                for idx, p in enumerate(visible_players):
                     uid = p["user_id"]
+                    r, c = divmod(idx, cols)
                     entry = self.cards.get(uid)
                     if entry is None:
                         frame = tk.Frame(self.container, bg=t["card"], padx=10, pady=6)
-                        frame.pack(fill="x", pady=(0, 5))
-
                         top = tk.Frame(frame, bg=t["card"])
                         top.pack(fill="x")
 
@@ -1028,6 +1335,8 @@ class RuneLiteOverlay:
                             uid,
                         )
 
+                    entry["frame"].grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
+
                     is_fav = uid in self.favorites
                     entry["name"].config(
                         text=self._display_name(p),
@@ -1051,6 +1360,11 @@ class RuneLiteOverlay:
                         entry["state"].pack(anchor="w")
                     else:
                         entry["state"].pack_forget()
+
+                for p in players_snapshot[capacity:]:
+                    uid = p["user_id"]
+                    if uid in self.cards:
+                        self.cards[uid]["frame"].grid_forget()
 
         for p in players_snapshot:
             entry = self.cards.get(p["user_id"])
