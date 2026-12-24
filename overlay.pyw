@@ -1,12 +1,14 @@
 import ctypes
 from ctypes import wintypes
 from functools import partial
+import io
 import json
 import logging
 import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import threading
@@ -14,11 +16,41 @@ import time
 import tkinter as tk
 from tkinter import ttk
 import urllib.request
+import wave
 
 try:
     import winsound
 except ImportError:
     winsound = None
+
+def _build_notify_wav_bytes():
+    sample_rate = 44100
+    notes = [(440.0, 0.12), (659.25, 0.12)]  # Soft fifth: A4 -> E5
+    overtone = 0.25
+    pcm = bytearray()
+    for freq, dur in notes:
+        n_samples = int(sample_rate * dur)
+        for i in range(n_samples):
+            t = i / sample_rate
+            attack = min(1.0, i / (sample_rate * 0.008))
+            decay = (1.0 - (i / n_samples)) ** 1.8
+            wave_val = math.sin(2.0 * math.pi * freq * t) + overtone * math.sin(
+                2.0 * math.pi * freq * 2.0 * t
+            )
+            norm = wave_val / (1.0 + overtone)
+            sample = int(0.18 * 32767 * attack * decay * norm)
+            pcm.extend(struct.pack("<h", sample))
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+    return buf.getvalue()
+
+
+NOTIFY_WAV_BYTES = _build_notify_wav_bytes()
 
 # --- CONFIG ---
 API_URL = "https://runelite-status.fredriknote3.workers.dev/"
@@ -233,7 +265,7 @@ def load_prefs():
             "favorites_only": fav_only,
             "theme": theme,
             "alpha": alpha,
-            "grid_cols": _clamp_int(data.get("grid_cols"), 1, 1, 6),
+            "grid_cols": _clamp_int(data.get("grid_cols"), 2, 1, 6),
             "grid_rows": _clamp_int(data.get("grid_rows"), 6, 1, 8),
             "grid_expand": grid_expand,
             "require_maximized": bool(data.get("require_maximized", True)),
@@ -281,11 +313,11 @@ def save_prefs(
         "favorites_only": bool(favorites_only),
         "theme": clean_theme,
         "alpha": round(clean_alpha, 2),
-        "grid_cols": _clamp_int(grid_cols, 1, 1, 6),
+        "grid_cols": _clamp_int(grid_cols, 2, 1, 6),
         "grid_rows": _clamp_int(grid_rows, 6, 1, 8),
         "grid_expand": clean_expand,
-        "require_maximized": bool(require_maximized),
-        "always_show": bool(always_show),
+        "require_maximized": bool(data.get("require_maximized", True)),
+        "always_show": bool(data.get("always_show", False)),
         "size_preset": clean_preset,
         "window_x": int(window_x),
         "window_y": int(window_y),
@@ -450,12 +482,12 @@ class RuneLiteOverlay:
         self._after_id = None
         self._hotkey_thread_id = None
         self._closing = False
-        self._after_id = None
-        self._hotkey_thread_id = None
-        self._closing = False
         self.sound_enabled = True
         self._seen_online_ids = set()
         self._initial_poll_done = False
+        self._flash_until = {}
+        self._flash_duration = 2.6
+        self._flash_job = None
 
         # Compact header (slightly taller/balanced vertical rhythm)
         self.header = tk.Frame(self.root, bg=self._theme["bg"], padx=10, pady=5)
@@ -796,7 +828,7 @@ class RuneLiteOverlay:
         win.title("Overlay Settings")
         win.configure(bg=t["bg"])
         win.attributes("-topmost", True)
-        win.geometry("340x430")
+        win.geometry("340x480")
 
         self._settings_max_var = tk.BooleanVar(master=win, value=bool(self.require_maximized))
         self._settings_pin_var = tk.BooleanVar(master=win, value=bool(self.always_show))
@@ -911,7 +943,16 @@ class RuneLiteOverlay:
             cmd = set_live if n == 0 else partial(self.set_fake_player_count, n)
             tk.Button(test_row, text=label, bg=t["card"], fg=t["text_main"], relief="flat", command=cmd).pack(side="left", padx=(0, 6))
 
-        tk.Button(win, text="Reset Preferences", bg=t["btn_active"], fg=t["text_main"], relief="flat", command=self.reset_preferences).pack(fill="x", padx=12, pady=(14, 6))
+        tk.Button(
+            win,
+            text="Test Sound",
+            bg=t["card"],
+            fg=t["text_main"],
+            relief="flat",
+            command=self._play_online_sound,
+        ).pack(fill="x", padx=12, pady=(6, 0))
+
+        tk.Button(win, text="Reset Preferences", bg=t["btn_active"], fg=t["text_main"], relief="flat", command=self.reset_preferences).pack(fill="x", padx=12, pady=(14, 10))
 
         self._apply_visibility(self._should_show_overlay())
 
@@ -1009,6 +1050,8 @@ class RuneLiteOverlay:
             test_menu.add_command(label=f"Load {n} Fake Players", command=partial(self.set_fake_player_count, n))
         test_menu.add_command(label="Add 1 Fake Player", command=self.add_fake_player)
         test_menu.add_command(label="Clear Fake Players", command=partial(self.set_fake_player_count, 0))
+        test_menu.add_separator()
+        test_menu.add_command(label="Test Sound", command=self._play_online_sound)
         parent_menu.add_cascade(label="Test Mode", menu=test_menu)
 
     def _append_common_menu_items(self, target_menu):
@@ -1250,11 +1293,11 @@ class RuneLiteOverlay:
 
         t = self._theme
         win = tk.Toplevel(self.root)
-        self._dialog = win
-        win.title(f"Nickname — {current_name}")
+        self._settings_win = win
+        win.title("Overlay Settings")
         win.configure(bg=t["bg"])
         win.attributes("-topmost", True)
-        win.geometry("340x135")
+        win.geometry("340x480")
         win.columnconfigure(0, weight=1)
 
         tk.Label(
@@ -1424,7 +1467,7 @@ class RuneLiteOverlay:
         if self._hotkey_thread_id:
             user32.PostThreadMessageW(self._hotkey_thread_id, WM_QUIT, 0, 0)
 
-        for aid in (self._after_id, self._hover_check_id):
+        for aid in (self._after_id, self._hover_check_id, self._flash_job):
             if aid is not None:
                 try:
                     self.root.after_cancel(aid)
@@ -1607,24 +1650,103 @@ class RuneLiteOverlay:
     def _play_online_sound(self):
         if not getattr(self, "sound_enabled", True):
             return
-        try:
-            if winsound is not None:
-                winsound.MessageBeep(winsound.MB_OK)
-                return
-        except Exception as exc:
-            logging.warning("winsound alert failed: %s", exc)
 
-        if sys.platform.startswith("win"):
-            try:
-                user32.MessageBeep(0x00000000)
-                return
-            except Exception:
-                pass
+        if winsound is not None:
+            def _worker():
+                try:
+                    flags = winsound.SND_MEMORY | winsound.SND_NODEFAULT
+                    winsound.PlaySound(NOTIFY_WAV_BYTES, flags)
+                except Exception as exc:
+                    logging.warning("winsound memory chime failed: %s", exc)
+                    if sys.platform.startswith("win"):
+                        try:
+                            user32.MessageBeep(0x00000040)
+                        except Exception:
+                            pass
+
+            threading.Thread(target=_worker, daemon=True).start()
+            return
 
         try:
             self.root.bell()
         except tk.TclError:
             pass
+
+        try:
+            self.root.bell()
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _hex_to_rgb(hex_color):
+        c = hex_color.lstrip("#")
+        return tuple(int(c[i : i + 2], 16) for i in (0, 2, 4))
+
+    @classmethod
+    def _lerp_hex(cls, c1, c2, t):
+        t = max(0.0, min(1.0, float(t)))
+        r1, g1, b1 = cls._hex_to_rgb(c1)
+        r2, g2, b2 = cls._hex_to_rgb(c2)
+        r = int(r1 + (r2 - r1) * t)
+        g = int(g1 + (g2 - g1) * t)
+        b = int(b1 + (b2 - b1) * t)
+        return f"#{r:02x}{g:02x}{b:02x}"
+
+    def _trigger_arrival_flash(self, uids):
+        if not self.running or not uids:
+            return
+        now = time.monotonic()
+        for uid in uids:
+            self._flash_until[uid] = now + self._flash_duration
+        if self._flash_job is None:
+            self._tick_arrival_flash()
+
+    def _set_card_flash_tint(self, uid, strength):
+        entry = self.cards.get(uid)
+        if not entry:
+            return
+        t = self._theme
+        accent = t["fav"] if uid in self.favorites else t["time"]
+        bg = self._lerp_hex(t["card"], accent, strength * 0.24)
+        border = self._lerp_hex(t["card"], accent, strength * 0.85)
+        try:
+            entry["frame"].configure(
+                bg=bg,
+                highlightbackground=border,
+                highlightcolor=border,
+                highlightthickness=1 if strength > 0.02 else 0,
+            )
+            entry["top"].configure(bg=bg)
+            for key in ("name", "time", "world", "details", "state"):
+                entry[key].configure(bg=bg)
+        except tk.TclError:
+            pass
+
+    def _tick_arrival_flash(self):
+        self._flash_job = None
+        if not self.running:
+            return
+        now = time.monotonic()
+        expired = []
+        any_active = False
+
+        for uid, deadline in list(self._flash_until.items()):
+            remaining = deadline - now
+            if remaining <= 0:
+                expired.append(uid)
+                self._set_card_flash_tint(uid, 0.0)
+                continue
+            any_active = True
+            progress = 1.0 - (remaining / self._flash_duration)
+            # Slightly softer ease-out so the longer fade stays readable
+            strength = (1.0 - progress) ** 1.65
+            self._set_card_flash_tint(uid, strength)
+
+        for uid in expired:
+            self._flash_until.pop(uid, None)
+
+        if any_active or self._flash_until:
+            self._flash_job = self.root.after(45, self._tick_arrival_flash)
 
     def _is_helper_window_open(self):
         for win in (self._settings_win, self._dialog):
@@ -1708,6 +1830,7 @@ class RuneLiteOverlay:
                 if self._initial_poll_done:
                     arrived = current_ids - self._seen_online_ids
                     if arrived:
+                        self.root.after(0, self._trigger_arrival_flash, arrived)
                         self.root.after(0, self._play_online_sound)
                 else:
                     self._initial_poll_done = True
@@ -1908,6 +2031,10 @@ class RuneLiteOverlay:
                         )
 
                     entry["frame"].grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
+                    rem = self._flash_until.get(uid, 0.0) - time.monotonic()
+                    if rem > 0:
+                        strength = (rem / self._flash_duration) ** 1.65
+                        self._set_card_flash_tint(uid, strength)
 
                     is_fav = uid in self.favorites
                     entry["name"].config(
