@@ -1020,7 +1020,10 @@ class RuneLiteOverlay:
         self.window_w, self.window_h = w, h
         self.root.pack_propagate(False)
         self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
-    
+
+    def _end_resize(self, _event):
+        self._persist_prefs()
+
     def _start_resize_x(self, event):
         self._resize_start = (
             event.x_root,
@@ -1036,6 +1039,9 @@ class RuneLiteOverlay:
         self.root.pack_propagate(False)
         self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
 
+    def _end_resize_x(self, _event):
+        self._persist_prefs()
+
     def _start_resize_y(self, event):
         self._start_resize_x(event)
 
@@ -1045,6 +1051,9 @@ class RuneLiteOverlay:
         self.window_w, self.window_h = w, h
         self.root.pack_propagate(False)
         self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
+
+    def _end_resize_y(self, _event):
+        self._persist_prefs()
 
     def _set_resize_handles_visible(self, visible):
         if visible:
