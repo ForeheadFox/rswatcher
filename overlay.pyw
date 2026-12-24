@@ -28,12 +28,12 @@ PROCESS_CHECK_SECONDS = 1
 TARGET_PROCESS_NAMES = {"runelite.exe", "runelite64.exe"}
 TARGET_TITLE_SUBSTRING = "runelite"
 DEFAULT_THEME = "dark"
-DEFAULT_ALPHA = 0.88
+DEFAULT_ALPHA = 0.93
 ALPHA_PRESETS = {
     "solid": 0.96,
-    "default": 0.88,
-    "translucent": 0.75,
-    "ghost": 0.58,
+    "default": 0.93,
+    "translucent": 0.80,
+    "ghost": 0.62,
 }
 SIZE_PRESETS = {
     "auto": (None, None),
@@ -185,7 +185,7 @@ def load_prefs():
         "favorites_only": False,
         "theme": DEFAULT_THEME,
         "alpha": DEFAULT_ALPHA,
-        "grid_cols": 1,
+        "grid_cols": 2,
         "grid_rows": 6,
         "grid_expand": "vertical",
         "require_maximized": True,
@@ -254,7 +254,7 @@ def save_prefs(
     nicknames,
     favorites_only,
     theme=DEFAULT_THEME,
-    grid_cols=1,
+    grid_cols=2,
     grid_rows=6,
     grid_expand="vertical",
     require_maximized=True,
@@ -457,7 +457,7 @@ class RuneLiteOverlay:
         self._seen_online_ids = set()
         self._initial_poll_done = False
 
-        # Compact header
+        # Compact header (slightly taller/balanced vertical rhythm)
         self.header = tk.Frame(self.root, bg=self._theme["bg"], padx=10, pady=5)
         self.header.pack(fill="x")
 
@@ -503,9 +503,9 @@ class RuneLiteOverlay:
         self.grid_drawer = tk.Frame(self.root, bg=self._theme["bar"], padx=8, pady=5)
         self._build_grid_drawer()
 
-        # Player cards container
-        self.container = tk.Frame(self.root, bg=self._theme["bg"], padx=8, pady=4)
-        self.container.pack(fill="both", expand=True)
+        # Player cards container (pushed slightly down from header)
+        self.container = tk.Frame(self.root, bg=self._theme["bg"], padx=8, pady=5)
+        self.container.pack(fill="both", expand=True, pady=(6, 0))
 
         self.empty_lbl = tk.Label(
             self.container,
@@ -677,9 +677,9 @@ class RuneLiteOverlay:
         alpha_menu = tk.Menu(parent_menu, tearoff=0)
         for label, val in (
             ("Solid (96%)", 0.96),
-            ("Default (88%)", 0.88),
-            ("Translucent (75%)", 0.75),
-            ("Ghost (58%)", 0.58),
+            ("Default (93%)", 0.93),
+            ("Translucent (80%)", 0.80),
+            ("Ghost (62%)", 0.62),
         ):
             mark = "✓ " if abs(self.alpha - val) < 0.02 else ""
             alpha_menu.add_command(
@@ -1133,8 +1133,8 @@ class RuneLiteOverlay:
             entry["name"].configure(bg=t["card"], fg=t["fav"] if is_fav else t["text_main"])
             entry["time"].configure(bg=t["card"], fg=t["time"])
             entry["world"].configure(bg=t["card"], fg=t["world"])
-            entry["details"].configure(bg=t["card"], fg=t["text_main"])
-            entry["state"].configure(bg=t["card"], fg=t["text_sub"])
+            entry["details"].configure(bg=t["card"], fg=t["text_sub"])
+            entry["state"].configure(bg=t["card"], fg=t["text_main"])
 
         self._last_signature = None
 
@@ -1159,7 +1159,7 @@ class RuneLiteOverlay:
         self.theme = DEFAULT_THEME
         self._theme = THEMES[DEFAULT_THEME]
         self.alpha = DEFAULT_ALPHA
-        self.grid_cols = 1
+        self.grid_cols = 2
         self.grid_rows = 6
         self.grid_expand = "vertical"
         self.require_maximized = True
@@ -1179,6 +1179,7 @@ class RuneLiteOverlay:
         self.cols_var.set(self.grid_cols)
         self.rows_var.set(self.grid_rows)
         self.expand_var.set(self.grid_expand)
+        self._sync_settings_vars()
         self._persist_prefs()
         self._apply_theme()
         self._rebuild_menus()
@@ -1835,9 +1836,9 @@ class RuneLiteOverlay:
                     r, c = divmod(idx, cols)
                     entry = self.cards.get(uid)
                     if entry is None:
-                        frame = tk.Frame(self.container, bg=t["card"], padx=10, pady=6)
+                        frame = tk.Frame(self.container, bg=t["card"], padx=10, pady=7)
                         top = tk.Frame(frame, bg=t["card"])
-                        top.pack(fill="x")
+                        top.pack(fill="x", pady=(0, 2))
 
                         name_lbl = tk.Label(
                             top,
@@ -1846,7 +1847,7 @@ class RuneLiteOverlay:
                             fg=t["text_main"],
                             bg=t["card"],
                         )
-                        name_lbl.pack(side="left", padx=(0, 12))
+                        name_lbl.pack(side="left", padx=(0, 8))
 
                         time_lbl = tk.Label(
                             top,
@@ -1869,7 +1870,7 @@ class RuneLiteOverlay:
                             frame,
                             text="",
                             font=("Segoe UI", 8),
-                            fg=t["text_main"],
+                            fg=t["text_sub"],
                             bg=t["card"],
                             justify="left",
                         )
@@ -1877,7 +1878,7 @@ class RuneLiteOverlay:
                             frame,
                             text="",
                             font=("Segoe UI", 8),
-                            fg=t["text_sub"],
+                            fg=t["text_main"],
                             bg=t["card"],
                             justify="left",
                         )
@@ -1923,13 +1924,13 @@ class RuneLiteOverlay:
                     wrap_w = max(120, int((self.root.winfo_width() or 280) / max(1, cols)) - 28)
                     if p["details"]:
                         entry["details"].config(text=p["details"], wraplength=wrap_w)
-                        entry["details"].pack(anchor="w")
+                        entry["details"].pack(anchor="w", pady=(1, 0))
                     else:
                         entry["details"].pack_forget()
 
                     if p["state"]:
                         entry["state"].config(text=p["state"], wraplength=wrap_w)
-                        entry["state"].pack(anchor="w")
+                        entry["state"].pack(anchor="w", pady=(2, 0))
                     else:
                         entry["state"].pack_forget()
 
