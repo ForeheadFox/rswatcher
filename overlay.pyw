@@ -1009,6 +1009,18 @@ class RuneLiteOverlay:
     def _end_drag(self, _event):
         self._persist_prefs()
 
+    def _start_resize(self, event):
+        self._start_resize_x(event)
+
+    def _do_resize(self, event):
+        dx = event.x_root - self._resize_start[0]
+        dy = event.y_root - self._resize_start[1]
+        w = max(220, self._resize_start[2] + dx)
+        h = max(110, self._resize_start[3] + dy)
+        self.window_w, self.window_h = w, h
+        self.root.pack_propagate(False)
+        self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
+    
     def _start_resize_x(self, event):
         self._resize_start = (
             event.x_root,
