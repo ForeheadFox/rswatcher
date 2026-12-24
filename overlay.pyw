@@ -445,18 +445,40 @@ class RuneLiteOverlay:
         )
         self.empty_lbl.grid(row=0, column=0, sticky="w")
 
-        # Bottom-right resize grip (shown when resize_mode is ON)
+        # Resize handles (visible when resize_mode is ON)
         self.grip = tk.Label(
             self.root,
             text="◢",
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 10, "bold"),
             fg=self._theme["world"],
-            bg=self._theme["bg"],
+            bg=self._theme["bar"],
             cursor="size_nw_se",
+            padx=5,
+            pady=1,
         )
         self.grip.bind("<ButtonPress-1>", self._start_resize)
         self.grip.bind("<B1-Motion>", self._do_resize)
         self.grip.bind("<ButtonRelease-1>", self._end_resize)
+
+        self.edge_right = tk.Frame(
+            self.root,
+            bg=self._theme["world"],
+            width=4,
+            cursor="sb_h_double_arrow",
+        )
+        self.edge_right.bind("<ButtonPress-1>", self._start_resize_x)
+        self.edge_right.bind("<B1-Motion>", self._do_resize_x)
+        self.edge_right.bind("<ButtonRelease-1>", self._end_resize)
+
+        self.edge_bottom = tk.Frame(
+            self.root,
+            bg=self._theme["world"],
+            height=4,
+            cursor="sb_v_double_arrow",
+        )
+        self.edge_bottom.bind("<ButtonPress-1>", self._start_resize_y)
+        self.edge_bottom.bind("<B1-Motion>", self._do_resize_y)
+        self.edge_bottom.bind("<ButtonRelease-1>", self._end_resize)
 
         # Hover-only footer
         self.hover_bar = tk.Frame(self.root, bg=self._theme["bar"], padx=8, pady=4)
@@ -987,7 +1009,7 @@ class RuneLiteOverlay:
     def _end_drag(self, _event):
         self._persist_prefs()
 
-    def _start_resize(self, event):
+    def _start_resize_x(self, event):
         self._resize_start = (
             event.x_root,
             event.y_root,
@@ -995,17 +1017,35 @@ class RuneLiteOverlay:
             max(110, self.root.winfo_height()),
         )
 
-    def _do_resize(self, event):
-        dx = event.x_root - self._resize_start[0]
-        dy = event.y_root - self._resize_start[1]
-        w = max(220, self._resize_start[2] + dx)
-        h = max(110, self._resize_start[3] + dy)
+    def _do_resize_x(self, event):
+        w = max(220, self._resize_start[2] + (event.x_root - self._resize_start[0]))
+        h = self.window_h or max(110, self.root.winfo_height())
         self.window_w, self.window_h = w, h
         self.root.pack_propagate(False)
         self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
 
-    def _end_resize(self, _event):
-        self._persist_prefs()
+    def _start_resize_y(self, event):
+        self._start_resize_x(event)
+
+    def _do_resize_y(self, event):
+        w = self.window_w or max(220, self.root.winfo_width())
+        h = max(110, self._resize_start[3] + (event.y_root - self._resize_start[1]))
+        self.window_w, self.window_h = w, h
+        self.root.pack_propagate(False)
+        self.root.geometry(f"{w}x{h}+{self.window_x}+{self.window_y}")
+
+    def _set_resize_handles_visible(self, visible):
+        if visible:
+            self.edge_right.place(relx=1.0, rely=0.0, relheight=1.0, anchor="ne")
+            self.edge_bottom.place(relx=0.0, rely=1.0, relwidth=1.0, anchor="sw")
+            self.grip.place(relx=1.0, rely=1.0, anchor="se")
+            self.edge_right.lift()
+            self.edge_bottom.lift()
+            self.grip.lift()
+        else:
+            self.edge_right.place_forget()
+            self.edge_bottom.place_forget()
+            self.grip.place_forget()
 
     def toggle_resize_mode(self):
         if not self.running:
@@ -1018,11 +1058,11 @@ class RuneLiteOverlay:
         self._rebuild_menus()
         if self.resize_mode:
             self.root.configure(highlightthickness=1, highlightbackground=self._theme["world"])
-            self.grip.place(relx=1.0, rely=1.0, anchor="se")
+            self._set_resize_handles_visible(True)
             self._set_hover_visible(True)
         else:
             self.root.configure(highlightthickness=0)
-            self.grip.place_forget()
+            self._set_resize_handles_visible(False)
             self._persist_prefs()
             self._schedule_hover_check()
         self._apply_visibility(self._should_show_overlay())
