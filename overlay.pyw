@@ -316,8 +316,8 @@ def save_prefs(
         "grid_cols": _clamp_int(grid_cols, 2, 1, 6),
         "grid_rows": _clamp_int(grid_rows, 6, 1, 8),
         "grid_expand": clean_expand,
-        "require_maximized": bool(data.get("require_maximized", True)),
-        "always_show": bool(data.get("always_show", False)),
+        "require_maximized": bool(require_maximized),
+        "always_show": bool(always_show),
         "size_preset": clean_preset,
         "window_x": int(window_x),
         "window_y": int(window_y),
@@ -1830,7 +1830,8 @@ class RuneLiteOverlay:
                 if self._initial_poll_done:
                     arrived = current_ids - self._seen_online_ids
                     if arrived and self.game_running:
-                        self.root.after(0, self._trigger_arrival_flash, arrived)
+                        if hasattr(self, "_trigger_arrival_flash"):
+                            self.root.after(0, self._trigger_arrival_flash, arrived)
                         self.root.after(0, self._play_online_sound)
                 else:
                     self._initial_poll_done = True
@@ -1838,7 +1839,7 @@ class RuneLiteOverlay:
 
                 if not self.test_mode:
                     self.players = players
-                    self.players_by_id = {p["user_id"]: p for p in players}[cite: 1]
+                    self.players_by_id = {p["user_id"]: p for p in players}
                 self._failed_polls = 0
                 self.root.after(0, self._set_dot_color, self._theme["time"])
             except Exception as exc:
