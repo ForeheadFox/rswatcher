@@ -1829,7 +1829,7 @@ class RuneLiteOverlay:
 
                 if self._initial_poll_done:
                     arrived = current_ids - self._seen_online_ids
-                    if arrived:
+                    if arrived and self.game_running:
                         self.root.after(0, self._trigger_arrival_flash, arrived)
                         self.root.after(0, self._play_online_sound)
                 else:
@@ -1838,7 +1838,7 @@ class RuneLiteOverlay:
 
                 if not self.test_mode:
                     self.players = players
-                    self.players_by_id = {p["user_id"]: p for p in players}
+                    self.players_by_id = {p["user_id"]: p for p in players}[cite: 1]
                 self._failed_polls = 0
                 self.root.after(0, self._set_dot_color, self._theme["time"])
             except Exception as exc:
