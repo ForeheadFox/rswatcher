@@ -351,26 +351,101 @@ def is_target_process_running(target_names):
         kernel32.CloseHandle(snapshot)
 
 
-def get_foreground_state(overlay_hwnd, require_maximized=True):
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return False
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
 
-    overlay_root = user32.GetAncestor(overlay_hwnd, GA_ROOT) or overlay_hwnd
-    fg_root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
-    if hwnd == overlay_hwnd or fg_root == overlay_root:
+
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+
+def _find_target_hwnd(target_names):
+    targets = {n.lower() for n in target_names}
+    matches = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, ctypes.wintypes.LPARAM)
+    def _enum_proc(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return True
+
+        h_proc = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h_proc:
+            return True
+        try:
+            buf = ctypes.create_unicode_buffer(MAX_PATH)
+            size = wintypes.DWORD(MAX_PATH)
+            if kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(size)):
+                exe_name = buf.value.rsplit("\\", 1)[-1].lower()
+                if exe_name in targets:
+                    rect = _RECT()
+                    if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                        if (rect.right - rect.left) > 50 and (rect.bottom - rect.top) > 50:
+                            matches.append(hwnd)
+        finally:
+            kernel32.CloseHandle(h_proc)
         return True
 
-    length = user32.GetWindowTextLengthW(hwnd)
-    if length <= 0:
+    user32.EnumWindows(_enum_proc, 0)
+    return matches[0] if matches else 0
+
+
+def get_game_onscreen_state(overlay_hwnd, require_maximized=False):
+    game_hwnd = _find_target_hwnd(TARGET_PROCESS_NAMES)
+    if not game_hwnd or not user32.IsWindow(game_hwnd):
         return False
-    buf = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buf, length + 1)
-    if TARGET_TITLE_SUBSTRING not in buf.value.lower():
+    if not user32.IsWindowVisible(game_hwnd) or user32.IsIconic(game_hwnd):
         return False
-    if require_maximized and not bool(user32.IsZoomed(hwnd)):
+
+    rect = _RECT()
+    if not user32.GetWindowRect(game_hwnd, ctypes.byref(rect)):
         return False
-    return True
+
+    w = rect.right - rect.left
+    h = rect.bottom - rect.top
+    if w <= 0 or h <= 0:
+        return False
+
+    if require_maximized and not bool(user32.IsZoomed(game_hwnd)):
+        return False
+
+    root_game = user32.GetAncestor(game_hwnd, GA_ROOT) or game_hwnd
+    root_overlay = (
+        user32.GetAncestor(overlay_hwnd, GA_ROOT) or overlay_hwnd
+        if overlay_hwnd
+        else 0
+    )
+
+    xs = [rect.left + int(w * f) for f in (0.15, 0.5, 0.85)]
+    ys = [rect.top + int(h * f) for f in (0.15, 0.5, 0.85)]
+    for y in ys:
+        for x in xs:
+            hit = user32.WindowFromPoint(wintypes.POINT(x, y))
+            if not hit:
+                continue
+            root_hit = user32.GetAncestor(hit, GA_ROOT) or hit
+            if root_hit == root_game or (root_overlay and root_hit == root_overlay):
+                return True
+
+    return False
 
 
 def format_elapsed(start_ts):
@@ -1796,7 +1871,7 @@ class RuneLiteOverlay:
                 helper_open = self._is_helper_window_open()
                 active_max_now = running_now and (
                     helper_open
-                    or get_foreground_state(overlay_hwnd, self.require_maximized)
+                    or get_game_onscreen_state(overlay_hwnd, self.require_maximized)
                 )
             except Exception:
                 active_max_now = False
@@ -1883,7 +1958,7 @@ class RuneLiteOverlay:
         if not self._visibility_initialized:
             self.game_running = is_target_process_running(TARGET_PROCESS_NAMES)
             try:
-                self.game_active_and_max = self.game_running and get_foreground_state(
+                self.game_active_and_max = self.game_running and get_game_onscreen_state(
                     self._overlay_hwnd(), self.require_maximized
                 )
             except Exception:
